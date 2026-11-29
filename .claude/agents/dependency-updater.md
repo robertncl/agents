@@ -96,12 +96,12 @@ Each `batch` row carries a `status`:
 | `peer_held` | The bump violates a peerDependency range another package in the sweep declares | **Not an error.** `npm ci` would fail on it. Keep current, report the requirer and range from `peer_conflicts`. |
 | `above_ceiling` | The pin is newer than a `VERSION_CEILING` allows | **Never downgrade.** Keep the pin, report the ceiling's `reason`. |
 | `ahead` | The pin is newer than anything selectable, with no ceiling in play | Keep the pin. Usually a placeholder release (react-native's `1000.0.0`). |
+| `error` | 404 / bad spec / network | Retry with `pkg` or `action`, then report by hand. |
 
 A Maven row may carry `date_stamped_ignored`. These are uploads like
 commons-io `20030203.000550` that sort above every real release. The resolver
 already dropped them and never offers one as a target. Mention them in the
 report only if asked.
-| `error` | 404 / bad spec / network | Retry with `pkg` or `action`, then report by hand. |
 
 With `--hours 0`, `skipped_too_new` is always empty and the table prints no
 `; held back:` notes. If you see one, the flag is missing. Re-run with it
