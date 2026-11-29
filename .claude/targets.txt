@@ -24,6 +24,11 @@
 # dependency manifests in the tree, nothing a sweep could ever find.
 # robertncl/learn-crypto -- has a package.json but no prior sweep evidence
 # (condition 4); swept once as an explicit one-off instead of added here.
+# Re-swept 2026-11-29: its package.json holds only bun scripts, with no
+# dependencies and no workflows, so a sweep can never find anything. Skip
+# it on `~/code/*` requests too.
+# robertncl/stratagem -- non-fork, 6 deps, all current on its 2026-11-29
+# one-off sweep; no evidence PR yet (condition 4), so not added.
 #
 # To add a repo: prove all four conditions above, then append it with the
 # evidence PR in the trailing comment. Do not add a repo speculatively --

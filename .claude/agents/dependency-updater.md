@@ -98,6 +98,11 @@ Each `batch` row carries a `status`:
 | `ahead` | The pin is newer than anything selectable, with no ceiling in play | Keep the pin. Usually a placeholder release (react-native's `1000.0.0`). |
 | `error` | 404 / bad spec / network | Retry with `pkg` or `action`, then report by hand. |
 
+A Maven row may carry `date_stamped_ignored`. These are uploads like
+commons-io `20030203.000550` that sort above every real release. The resolver
+already dropped them and never offers one as a target. Mention them in the
+report only if asked.
+
 With `--hours 0`, `skipped_too_new` is always empty and the table prints no
 `; held back:` notes. If you see one, the flag is missing. Re-run with it
 rather than reporting the hold.
@@ -183,7 +188,9 @@ scripts/cooloff.py scan-deps --dir . | scripts/cooloff.py batch - --hours 0 --ou
 - No `update` rows: report current and stop. No install, no PR, and **no
   leftover branch**: switch back to the branch you recorded in step 1 and
   delete the one you created (`git checkout <start> && git branch -D <yours>`).
-  Do the same whenever you end a repo with nothing committed. (A fresh clone
+  Do the same whenever you end a repo with nothing committed. Before that
+  checkout, run step 6's tree re-check with an empty path list: you
+  edited nothing, so any modified path belongs to someone else. Report it. (A fresh clone
   under `$SCRATCH` is thrown away, so it needs no cleanup.)
 - **Delete only that one branch, by its literal name.** Never a glob, a
   `git branch --list 'chore/deps-*' | xargs`, or a loop: older `chore/deps-*`
@@ -277,6 +284,25 @@ integrity hashes.
 - Always regenerate and commit the lockfile (`package-lock.json`,
   `pnpm-lock.yaml`, `poetry.lock`, `uv.lock`, `Cargo.lock`, `Gemfile.lock`,
   `go.sum`). The lockfile is what pins the transitive tree.
+- **A `pypi` row with `locked_in` is a pip-compile lock.** Its `current` is the
+  version the compiled `requirements*.txt` locks, not the `.in` line. The
+  `.in` often names the package bare (`PyYAML`), so there may be nothing to
+  edit there. Edit the `.in` only when it pins the package exactly. The bump
+  itself is a lock regeneration. Never hand-edit a hashed `.txt`. Install
+  pip-tools into your venv (see Known pitfalls), then regenerate **every**
+  compiled lock that pins the package. A `-dev` lock that includes the runtime
+  `.in` via `-r` pins it too. Use the command in each lock's header, plus one
+  `--upgrade-package` per update row, and never a bare `--upgrade`, which
+  moves the whole transitive tree:
+
+  ```bash
+  grep -il '^pyyaml==' requirements*.txt   # every lock to regenerate
+  "$SCRATCH/venv/bin/pip-compile" --generate-hashes --output-file=requirements.txt \
+    --upgrade-package 'PyYAML==6.0.4' requirements.in
+  ```
+
+  Then check every `name==version` line the diff added with `check-age`,
+  as step 4 does for npm (`pypi:<name>@<version>`, one per line).
 - **Every manifest you edit has its own lockfile.** A nested app (`mobile/`,
   `web/`, `apps/*`) with its own `package-lock.json` is not covered by an
   install at the root. Run the install in the directory of each edited
@@ -348,6 +374,23 @@ drop the offending upgrade, and say which.
 **6. Open a PR when anything changed.** No `update` rows means nothing to open:
 say the repo is current and stop. Otherwise, once step 5 is green:
 
+- **Re-check the tree right before every commit and every `git checkout`.**
+  The scope gate's clean tree only held at the start. Another session can
+  start editing the same checkout mid-run. On 2026-11-29 stratagem gained
+  edits to `index.html` and `src/ui/*.ts` while its sweep was running. A
+  commit would have swept them in. A checkout to a different base would
+  have carried them or failed. Compare the modified paths with the paths you
+  edited:
+
+  ```bash
+  git status --porcelain --untracked-files=no | awk '{print $2}' | sort > "$SCRATCH/dirty.txt"
+  comm -23 "$SCRATCH/dirty.txt" <(printf '%s\n' package.json package-lock.json | sort)   # your paths
+  ```
+
+  Any output is someone else's work. Stop that repo: do not commit, stash,
+  restore or switch branches over it. Report the paths. If you switched
+  branches before noticing, say so and say whether both branches were on the
+  same commit.
 - Commit per ecosystem (`npm`, `pypi`, actions, …) so one bad update reverts alone.
   Stage by path (`git add package.json package-lock.json`), never `git add -A`
   or `git add .` — the checkout may hold untracked files that are not yours.
@@ -437,6 +480,15 @@ Each of these cost repeated failed calls in past sweeps.
 - Your report is your last call, made alone, after every other result is back.
   Two runs sent it in the same turn as a cleanup command and delivered the
   word `placeholder` instead of a report.
+- **Never `pkill`, `killall` or `kill $(pgrep ...)`.** Up to 20 instances
+  of you share this machine, running the same `cooloff.py`, `npm` and
+  `vite`. A pattern kill reaches all of them. closeclaw's 2026-11-29 run
+  killed its own shell that way. Let a long `batch` that went to the
+  background finish. If you must stop something, `kill <PID>` only a PID you
+  started and captured yourself (`$!`).
+- pip-compile is not installed. Put pip-tools in your venv: `python3 -m pip
+  --python "$SCRATCH/venv/bin/python" install pip-tools`, then call
+  `"$SCRATCH/venv/bin/pip-compile"`.
 - Do not poll CI with `sleep` loops. Step 5's local verification is the gate;
   after pushing, take at most one `gh pr checks <n> --repo <o>/<r>` snapshot and
   report anything still pending.
