@@ -562,6 +562,70 @@ class TestMavenVersions(unittest.TestCase):
         self.assertEqual(len([v for v in got if v.startswith("3.")]), 15)
 
 
+class TestMavenDateStamps(unittest.TestCase):
+    """payment, 2026-11-29: commons-io `20030203.000550` and registry-client-all
+    `6.5.6.20241001` came back as updates for 2.22.0 and 6.5.6."""
+
+    def setUp(self):
+        from datetime import datetime, timezone
+        self.old = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        self.saved = cooloff.FETCHERS["maven"], cooloff.FETCHERS["npm"]
+
+    def tearDown(self):
+        cooloff.FETCHERS["maven"], cooloff.FETCHERS["npm"] = self.saved
+
+    def _maven(self, versions):
+        cooloff.FETCHERS["maven"] = lambda name: [(v, self.old) for v in versions]
+
+    def test_date_stamped_versions_are_not_updates(self):
+        self._maven(["2.21.0", "2.22.0", "20030203.000550"])
+        r = cooloff.resolve_pkg("maven", "commons-io:commons-io", "2.22.0", hours=0)
+        self.assertEqual(r["target"], "2.22.0")
+        self.assertFalse(r["changed"])
+        self.assertEqual(r["date_stamped_ignored"], ["20030203.000550"])
+        self._maven(["6.5.5", "6.5.6", "6.5.6.20241001"])
+        r = cooloff.resolve_pkg("maven", "com.alipay.sofa:registry-client-all", "6.5.6", hours=0)
+        self.assertEqual(r["target"], "6.5.6")
+
+    def test_a_date_stamped_pin_keeps_date_stamped_candidates(self):
+        self._maven(["1.0", "20240101", "20250101"])
+        r = cooloff.resolve_pkg("maven", "g:a", "20240101", hours=0)
+        self.assertEqual(r["target"], "20250101")
+
+    def test_npm_is_untouched(self):
+        # caniuse-lite really is versioned 1.0.30001829.
+        cooloff.FETCHERS["npm"] = lambda name, allow_prerelease=False: [
+            ("1.0.0", self.old), ("1.0.30001829", self.old)]
+        r = cooloff.resolve_pkg("npm", "caniuse-lite", None, hours=0)
+        self.assertEqual(r["target"], "1.0.30001829")
+
+
+class TestCompiledRequirements(unittest.TestCase):
+    """crypto-bot, 2026-11-29: requirements.in lists a bare `PyYAML`, the
+    hash-locked requirements.txt pins pyyaml==6.0.3, 6.0.4 was out, and the
+    scan reported `resolved` with nothing to compare -- "nothing to update"."""
+
+    def test_current_comes_from_the_compiled_lock(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "requirements.in"), "w") as fh:
+                fh.write("ccxt==4.5.94\nPyYAML\npython-dotenv>=1.0\nunlocked\n")
+            with open(os.path.join(root, "requirements.txt"), "w") as fh:
+                fh.write("# via pip-compile\n"
+                         "ccxt==4.5.94 \\\n    --hash=sha256:aa\n"
+                         "python-dotenv==1.2.4 \\\n    --hash=sha256:bb\n"
+                         "pyyaml==6.0.3 \\\n    --hash=sha256:cc\n"
+                         "aiohttp==3.13.0 \\\n    --hash=sha256:dd\n")
+            deps, _ = cooloff.scan_deps(root, include_actions=False)
+        got = {d["name"]: (d["current"], d.get("locked_in")) for d in deps}
+        self.assertEqual(got, {
+            "ccxt": ("4.5.94", "requirements.txt"),
+            "PyYAML": ("6.0.3", "requirements.txt"),
+            "python-dotenv": ("1.2.4", "requirements.txt"),
+            "unlocked": (None, None),
+        })  # transitive aiohttp stays out: pip-compile owns it
+
+
 class TestTransientRetry(unittest.TestCase):
     def setUp(self):
         self.saved = (cooloff.urllib.request.urlopen, cooloff.time.sleep)

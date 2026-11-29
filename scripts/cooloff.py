@@ -1035,6 +1035,11 @@ def resolve_pkg(ecosystem, name, current=None, hours=DEFAULT_HOURS,
     if not candidates:
         raise ResolveError(f"no published versions found for {ecosystem}:{name}")
 
+    date_stamped = []
+    if ecosystem == "maven":
+        # Maven only: npm's caniuse-lite really is versioned 1.0.30001829.
+        candidates, date_stamped = drop_date_stamped(candidates, current)
+
     same_major = major_of(current) if same_major_only and current else None
     ceiling = ceiling_for(ecosystem, name, context_names)
     max_major = ceiling["max_major"] if ceiling and ceiling["applied"] else None
@@ -1064,7 +1069,36 @@ def resolve_pkg(ecosystem, name, current=None, hours=DEFAULT_HOURS,
         # back at major 6" in WorldCup's and bun-app's reports, for repos
         # already on TypeScript 7.
         "ceiling": ceiling if ceiling and ceiling["applied"] else None,
+        **({"date_stamped_ignored": date_stamped[:5]} if date_stamped else {}),
     }
+
+
+_DATE_STAMP = 10_000_000  # an 8-digit component: 20030203, 20241001
+
+
+def _has_date_stamp(raw):
+    parsed = parse_version(strip_range_ops(raw)) if raw else None
+    return bool(parsed) and any(p >= _DATE_STAMP for p in parsed[0])
+
+
+def drop_date_stamped(candidates, current):
+    """Drop versions carrying a yyyymmdd release component, unless the pin does.
+
+    Maven Central keeps ancient date-stamped uploads that sort above every
+    real release: commons-io `20030203.000550` (a 2003 snapshot) and
+    registry-client-all `6.5.6.20241001` both came back as the update for
+    payment's 2.22.0 and 6.5.6 pins on 2026-11-29. A project that really
+    versions by date keeps the stamp in its pin, so that pin exempts itself.
+    If every version is stamped, nothing is dropped.
+    """
+    if current and _has_date_stamp(current):
+        return candidates, []
+    keep = [c for c in candidates if not _has_date_stamp(c[0])]
+    if not keep:
+        return candidates, []
+    dropped = sorted((c[0] for c in candidates if _has_date_stamp(c[0])),
+                     key=sort_key, reverse=True)
+    return keep, dropped
 
 
 def cmd_pkg(args):
@@ -1148,10 +1182,18 @@ def _deps_requirements(path, root, out, notes):
     # dependencies. If a requirements.in source exists, scan that instead so we only
     # resolve direct dependencies; pip-compile will handle transitive ones. If no .in
     # exists, fall back to the .txt file (e.g., non-compiled pip requirements).
+    #
+    # The .in only names the packages. What is installed is the .txt lock, so
+    # `current` comes from the lock whenever it pins the package. crypto-bot's
+    # requirements.in lists a bare `PyYAML`; the scan reported it `resolved`
+    # with nothing to compare, while requirements.txt locked pyyaml==6.0.3
+    # against a published 6.0.4 -- the 2026-11-29 sweep called the repo current.
+    locked, lock_rel = {}, None
     if path.endswith(".txt"):
         # Check if a corresponding .in file exists in the same directory
         in_path = path[:-4] + ".in"
         if os.path.exists(in_path):
+            locked, lock_rel = _requirements_pins(path), _rel(root, path)
             path = in_path  # Scan the .in file instead of the .txt
 
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -1162,8 +1204,27 @@ def _deps_requirements(path, root, out, notes):
             m = re.match(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]*\])?\s*(.*)$", line)
             if not m:
                 continue
-            out.append({"ecosystem": "pypi", "name": m.group(1),
-                        "current": _clean_version(m.group(2)), "file": _rel(root, path)})
+            dep = {"ecosystem": "pypi", "name": m.group(1),
+                   "current": _clean_version(m.group(2)), "file": _rel(root, path)}
+            pin = locked.get(_pep503(m.group(1)))
+            if pin:
+                dep["current"], dep["locked_in"] = pin, lock_rel
+            out.append(dep)
+
+
+def _pep503(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _requirements_pins(path):
+    """`name==version` pins of a compiled requirements lock, by PEP 503 name."""
+    pins = {}
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            m = re.match(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]*\])?\s*==\s*([^\s;\\]+)", line)
+            if m:
+                pins[_pep503(m.group(1))] = m.group(2)
+    return pins
 
 
 def _deps_pyproject(path, root, out, notes):
