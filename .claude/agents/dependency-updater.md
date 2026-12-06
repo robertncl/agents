@@ -282,8 +282,9 @@ integrity hashes.
   intended key changed in the block you meant. A manifest edit that lands in the
   wrong place is indistinguishable from success until someone installs.
 - Always regenerate and commit the lockfile (`package-lock.json`,
-  `pnpm-lock.yaml`, `poetry.lock`, `uv.lock`, `Cargo.lock`, `Gemfile.lock`,
-  `go.sum`). The lockfile is what pins the transitive tree.
+  `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`, `poetry.lock`,
+  `uv.lock`, `Cargo.lock`, `Gemfile.lock`, `go.sum`). The lockfile is what
+  pins the transitive tree.
 - **A `pypi` row with `locked_in` is a pip-compile lock.** Its `current` is the
   version the compiled `requirements*.txt` locks, not the `.in` line. The
   `.in` often names the package bare (`PyYAML`), so there may be nothing to
@@ -311,14 +312,35 @@ integrity hashes.
 
   ```bash
   for m in $(git diff --name-only | grep -E '(^|/)package\.json$'); do
-    d=$(dirname "$m"); l="$d/package-lock.json"
-    git ls-files --error-unmatch "$l" >/dev/null 2>&1 || continue  # workspace: root lock
-    git diff --quiet -- "$l" && echo "LOCKFILE NOT REGENERATED: $l"
+    d=$(dirname "$m")
+    for l in "$d"/package-lock.json "$d"/pnpm-lock.yaml "$d"/yarn.lock \
+             "$d"/bun.lock "$d"/bun.lockb; do
+      git ls-files --error-unmatch "$l" >/dev/null 2>&1 || continue  # not committed here
+      git diff --quiet -- "$l" && echo "LOCKFILE NOT REGENERATED: $l"
+    done
   done
   ```
 
-  Any output means the PR would fail `npm ci` in that directory. pokedev#21
-  shipped exactly that for `mobile/`.
+  Any output means the PR would fail a frozen install in that directory.
+  pokedev#21 shipped exactly that for `mobile/`.
+- **One manifest can have two lockfiles.** dinoquest commits both
+  `package-lock.json` and a binary `bun.lockb`, and its CI runs
+  `bun install --frozen-lockfile`. dinoquest#27 regenerated only the npm lock
+  and went red. Regenerate **every** lockfile the loop above checks, each with
+  its own tool, then prove each one with its frozen install:
+
+  | Lockfile | Regenerate | Prove |
+  |---|---|---|
+  | `bun.lock`, `bun.lockb` | `bun install` | `bun install --frozen-lockfile` |
+  | `pnpm-lock.yaml` | `pnpm install --lockfile-only` | `pnpm install --frozen-lockfile` |
+  | `yarn.lock` | `yarn install --mode update-lockfile` | `yarn install --immutable` |
+
+  Use the tool version CI pins, because the lock format changes between
+  releases. Look for `bun-version:` under `oven-sh/setup-bun`, `.bun-version`,
+  `.tool-versions`, or `packageManager` in `package.json`. A binary
+  `bun.lockb` cannot be diffed, so its frozen install is the only proof. If
+  the tool is not installed, do not open the PR with a stale lock. Report the
+  repo as failed and name the missing tool.
 - **A whole-file lockfile diff is formatting, not dependencies.** npm rewrites
   a 4-space `package-lock.json` to the 2-space indent of its `package.json`
   (pokedev's `mobile/`: 20,086 changed lines for two real bumps). Restore the
@@ -330,7 +352,8 @@ integrity hashes.
   ```
 
 - Prove it is coherent with a lockfile-respecting install (`npm ci`,
-  `uv sync --frozen`) **in each of those directories**.
+  `bun install --frozen-lockfile`, `uv sync --frozen`) **in each of those
+  directories**, for **each** lockfile there.
 - **Check every new transitive version is a real, listed release.** A clean
   direct upgrade can pull in a sub-dependency that has since been yanked or
   unpublished. Collect every added or bumped lockfile entry, then check those
