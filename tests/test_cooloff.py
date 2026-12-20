@@ -353,6 +353,39 @@ class TestPinActions(unittest.TestCase):
         changes, _, _ = cooloff.plan_pins(self.root, rows)
         self.assertEqual(len(changes), 2)
 
+    def test_skip_majors_still_pins_to_the_same_major_fallback(self):
+        # iac-test / PDFlib, 2026-12-20: checkout@v4 with only v7 available
+        # was skipped outright and stayed a floating, mutable tag.
+        fb_sha = "c" * 40
+        rows = [{"kind": "action", "repo": "actions/checkout", "tag": "v7.0.1",
+                 "sha": self.NEW, "status": "update",
+                 "same_major": {"tag": "v4.3.1", "sha": fb_sha}}]
+        changes, mismatches, left = cooloff.plan_pins(self.root, rows, skip_majors=True)
+        self.assertEqual(mismatches, [])
+        self.assertEqual([c["new"] for c in changes], [f"actions/checkout@{fb_sha} # v4.3.1"])
+        # The major is still reported for its own PR.
+        self.assertEqual([(f["uses"], f["major_to"]) for f in left if f.get("major_to")],
+                         [("actions/checkout@v4", "v7.0.1")])
+        cooloff.apply_pins(self.root, changes)
+        self.assertIn(f"      - uses: actions/checkout@{fb_sha} # v4.3.1\n", open(self.path).read())
+
+        # Re-running on the now-pinned line is a no-op, and a moved fallback
+        # tag is a mismatch, exactly as for a normal pin.
+        changes, mismatches, _ = cooloff.plan_pins(self.root, rows, skip_majors=True)
+        self.assertEqual((changes, mismatches), ([], []))
+        rows[0]["same_major"]["sha"] = "d" * 40
+        changes, mismatches, _ = cooloff.plan_pins(self.root, rows, skip_majors=True)
+        self.assertEqual(changes, [])
+        self.assertEqual([m["expected_sha"] for m in mismatches], ["d" * 40])
+
+    def test_skip_majors_without_a_usable_fallback_leaves_the_line(self):
+        rows = [{"kind": "action", "repo": "actions/checkout", "tag": "v7.0.1",
+                 "sha": self.NEW, "status": "update",
+                 "same_major": {"error": "no usable version tags"}}]
+        changes, _, left = cooloff.plan_pins(self.root, rows, skip_majors=True)
+        self.assertEqual([c for c in changes if "checkout" in c["uses"]], [])
+        self.assertEqual([f["major_to"] for f in left if f.get("major_to")], ["v7.0.1"])
+
 
 class TestRowShape(unittest.TestCase):
     """vue-demo, 2026-10-14: `r['name']` raised KeyError at the first action
@@ -373,6 +406,30 @@ class TestRowShape(unittest.TestCase):
         r = cooloff.resolve_spec("action:ossf/scorecard-action@v2.4.4", 24, False, False, 10)
         self.assertEqual((r["ecosystem"], r["name"], r["current"], r["target"], r["status"]),
                          ("action", "ossf/scorecard-action", "v2.4.4", "v2.5.0", "update"))
+
+    def test_major_only_action_update_resolves_a_same_major_fallback(self):
+        calls = []
+
+        def fake(ref, hours, allow_pre, same_major_only, max_probe):
+            calls.append(same_major_only)
+            tag = "v4.3.1" if same_major_only else "v7.0.1"
+            return {"kind": "action", "repo": "actions/checkout", "current": "v4",
+                    "tag": tag, "sha": ("c" if same_major_only else "f") * 40,
+                    "published": "2026-01-01T00:00:00+00:00", "age_hours": 900.0,
+                    "changed": True, "skipped_too_new": []}
+        cooloff.resolve_action = fake
+        r = cooloff.resolve_spec("action:actions/checkout@v4", 0, False, False, 10)
+        self.assertEqual(calls, [False, True])
+        self.assertEqual((r["target"], r["same_major"]["tag"], r["same_major"]["sha"]),
+                         ("v7.0.1", "v4.3.1", "c" * 40))
+
+        # A same-major update needs no fallback, and --same-major never adds one.
+        calls.clear()
+        cooloff.resolve_action = lambda *a, **k: {
+            "kind": "action", "repo": "actions/checkout", "current": "v4.2.0",
+            "tag": "v4.3.1", "sha": "c" * 40, "changed": True, "skipped_too_new": []}
+        r = cooloff.resolve_spec("action:actions/checkout@v4.2.0", 0, False, False, 10)
+        self.assertNotIn("same_major", r)
 
     def test_error_and_held_back_rows_carry_identity(self):
         def boom(*a, **k):
