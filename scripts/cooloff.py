@@ -927,8 +927,13 @@ def plan_pins(root: str, rows, skip_majors: bool = False):
     Returns (changes, mismatches, left_alone). A line already pinned with the
     resolved tag in its comment but a *different* SHA is a mismatch: the tag
     moved, which is a compromise signal, not an update. With `skip_majors`,
-    a line whose rewrite would cross a major version is left alone and
-    returned with `major_to` set: a routine sweep must not carry a major.
+    a line whose rewrite would cross a major version is returned in
+    `left_alone` with `major_to` set: a routine sweep must not carry a major.
+    If the row also carries a `same_major` fallback (the newest release on
+    the line's current major, which `batch` resolves for every major-only
+    action update), the line is still pinned to that fallback. Otherwise a
+    floating `@v4` with only a v7 available stayed a mutable tag forever:
+    iac-test and PDFlib, 2026-12-20.
     """
     by_repo = {}
     for r in rows:
@@ -950,6 +955,14 @@ def plan_pins(root: str, rows, skip_majors: bool = False):
             continue
         if skip_majors and _major_jump(f["comment"] if f["pinned"] else ref, row["tag"]):
             left_alone.append({**f, "major_to": row["tag"]})
+            fb = row.get("same_major") or {}
+            if not (fb.get("sha") and fb.get("tag")):
+                continue
+            if f["pinned"] and f["comment"] == fb["tag"]:
+                if ref != fb["sha"]:
+                    mismatches.append({**f, "expected_sha": fb["sha"], "tag": fb["tag"]})
+                continue
+            changes.append({**f, "new": f"{path_part}@{fb['sha']} # {fb['tag']}"})
             continue
         changes.append({**f, "new": f"{path_part}@{row['sha']} # {row['tag']}"})
     return changes, mismatches, left_alone
@@ -1530,6 +1543,16 @@ def resolve_spec(spec, hours, allow_prerelease, same_major, max_probe,
         # Added after the status is settled, so an action's status is decided
         # exactly as before; this only lets one reader handle both kinds.
         r.update(ecosystem="action", name=r["repo"], target=r["tag"])
+        if (r["status"] == "update" and not same_major
+                and _major_jump(r.get("current"), r["tag"])):
+            # A routine sweep runs pin-actions --skip-majors, which drops a
+            # major-only update. Resolve the newest release on the current
+            # major too, so the line can still be SHA-pinned on its own line.
+            try:
+                fb = resolve_action(name, hours, allow_prerelease, True, max_probe)
+                r["same_major"] = {k: fb[k] for k in ("tag", "sha", "published", "age_hours")}
+            except ResolveError as e:
+                r["same_major"] = {"error": str(e)}
     return r
 
 

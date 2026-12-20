@@ -219,9 +219,13 @@ It rewrites every external `uses:` across `.github/workflows` and
 `.github/actions` to `owner/repo[/path]@<40-char sha> # <tag>`, leaves `./local`
 and `docker://` refs alone, prints each rewrite, and lists on stderr any
 unpinned ref it left alone (held back or errored — report those).
-`--skip-majors` leaves any rewrite that would cross a major version untouched
-and lists it (`note: major bump left for its own PR`). Report those under major
-bumps. Exit 4 means a line is pinned to a different SHA than its tag comment now
+`--skip-majors` never applies a rewrite that would cross a major version and
+lists it (`note: major bump left for its own PR`). Report those under major
+bumps. It still SHA-pins that line to the newest release on its *current*
+major (`batch` resolves that fallback for every major-only action update), so
+a floating `@v4` with only v7 available becomes `@<sha> # v4.x.y` in this PR
+instead of staying a mutable tag. Only when no same-major release resolves is
+the line left as it was. Exit 4 means a line is pinned to a different SHA than its tag comment now
 resolves to: it wrote nothing. That is a compromise signal — stop and report,
 do not re-pin. An `action:` row that errors with `HTTP 404` means the action's
 repo no longer exists or is private. A floating `@v1` pointing at it fails
